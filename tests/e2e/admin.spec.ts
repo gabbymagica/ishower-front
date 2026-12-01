@@ -1,0 +1,524 @@
+import { test, expect } from '@playwright/test';
+
+const API_BASE = 'http://localhost:3000/api/v1';
+
+const FORBIDDEN_TECHNICAL_TERMS = [
+  'PostgreSQL',
+  'API Go',
+  'Go API',
+  'OrderModel',
+  'lib/features',
+  'Consultar campos',
+  'localhost:3000',
+  'sqlc',
+  'IFuckingShower',
+];
+
+async function loginPortal(page: import('@playwright/test').Page, email = 'admin@ishower.com') {
+  await page.goto('/');
+  await page.getByLabel('E-mail ou Usuário').fill(email);
+  await page.getByLabel('Senha').fill('123456');
+  await page.getByRole('button', { name: 'Entrar no Portal' }).click();
+  await expect(page.getByRole('heading', { name: 'Visão geral', exact: true })).toBeVisible();
+}
+
+async function getApiToken(
+  request: import('@playwright/test').APIRequestContext,
+  email: string,
+  password = '123456',
+): Promise<string> {
+  const res = await request.post(`${API_BASE}/auth/login`, {
+    data: { email, password },
+  });
+  expect(res.ok()).toBeTruthy();
+  const body = (await res.json()) as { token: string };
+  expect(body.token).toBeTruthy();
+  return body.token;
+}
+
+test('tema padrão escuro unificado com alternância para modo claro e RBAC completo (Operador, Gerente e Admin)', async ({
+  page,
+}) => {
+  // 1. Verifica que o portal inicia no Modo Escuro por padrão e alterna para Claro e Escuro
+  await page.goto('/');
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+  await page.getByRole('button', { name: 'Ativar modo claro' }).click();
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
+  await page.getByRole('button', { name: 'Ativar modo escuro' }).click();
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+
+  // 2. Login como Operador do Posto Graal (PARTNER_OPERATOR): acessa apenas Visão geral e Pedidos
+  await loginPortal(page, 'operador.graal@ishower.com');
+  await expect(page.locator('#sidebar')).toContainText('Operador de Posto');
+  await expect(page.locator('#sidebar a[href="#/orders"]')).toHaveCount(1);
+  await expect(page.locator('#sidebar a[href="#/stations"]')).toHaveCount(0);
+  await expect(page.locator('#sidebar a[href="#/schedules"]')).toHaveCount(0);
+  await expect(page.locator('#sidebar a[href="#/users"]')).toHaveCount(0);
+
+  // Tentar acessar #/stations redireciona de volta para Visão geral
+  await page.goto('/#/stations');
+  await expect(page.getByRole('heading', { name: 'Visão geral', exact: true })).toBeVisible();
+
+  await page.getByRole('button', { name: 'Sair' }).first().click();
+
+  // 3. Login como Gerente do Posto Graal (PARTNER_MANAGER): vê apenas Posto Graal
+  await loginPortal(page, 'gerente.graal@ishower.com');
+  await expect(page.locator('#sidebar')).toContainText('Posto Graal - BR 381');
+  await expect(page.locator('#sidebar a[href="#/users"]')).toHaveCount(0);
+
+  await page.goto('/#/stations');
+  await expect(page.getByRole('button', { name: 'Novo posto' })).toHaveCount(0);
+  const managerRows = page.locator('.records-table tbody tr');
+  await expect(managerRows).toHaveCount(1);
+  await expect(managerRows.first()).toContainText('Posto Graal - BR 381');
+
+  // 4. Logout e login como Administrador Geral (SUPER_ADMIN)
+  await page.getByRole('button', { name: 'Sair' }).first().click();
+  await expect(page.getByRole('button', { name: 'Entrar no Portal' })).toBeVisible();
+
+  await loginPortal(page, 'admin@ishower.com');
+  await expect(page.locator('#sidebar')).toContainText('Administrador Geral');
+  await expect(page.locator('#sidebar a[href="#/users"]')).toHaveCount(1);
+
+  await page.goto('/#/stations');
+  await expect(page.getByRole('button', { name: 'Novo posto' })).toBeVisible();
+  const adminRowCount = await page.locator('.records-table tbody tr').count();
+  expect(adminRowCount).toBeGreaterThanOrEqual(3);
+});
+
+test('rigor visual e semântico: zero referências técnicas, tipografia >= 11px e tabelas com espaçamento real', async ({
+  page,
+  request,
+}) => {
+  const consoleErrors: string[] = [];
+  page.on('pageerror', (err) => consoleErrors.push(err.message));
+
+  // Garante pelo menos 1 pedido para validar tabela de pedidos
+  const driverToken = await getApiToken(request, 'motorista@ishower.com');
+  await request.post(`${API_BASE}/vouchers`, {
+    headers: { Authorization: `Bearer ${driverToken}` },
+    data: {
+      station_id: '11111111-1111-4111-8111-111111111111',
+      scheduled_time: 'Hoje às 16:00',
+      extras: ['Toalha'],
+      payment_method: 'pix',
+    },
+  });
+
+  await loginPortal(page, 'admin@ishower.com');
+
+  for (const route of ['overview', 'stations', 'orders', 'schedules', 'users']) {
+    await page.goto(`/#/${route}`);
+    await expect(page.locator('h1')).toBeVisible();
+
+    const bodyText = await page.locator('body').innerText();
+    for (const term of FORBIDDEN_TECHNICAL_TERMS) {
+      expect(bodyText, `A rota #/${route} não deve conter o termo técnico "${term}"`).not.toContain(
+        term,
+      );
+    }
+
+    const noHorizontalOverflow = await page.evaluate(
+      () => document.documentElement.scrollWidth <= window.innerWidth,
+    );
+    expect(noHorizontalOverflow).toBeTruthy();
+
+    const microFontCount = await page.evaluate(() => {
+      let count = 0;
+      for (const el of document.querySelectorAll('*')) {
+        const rect = el.getBoundingClientRect();
+        if (rect.width === 0 || rect.height === 0) continue;
+        const text = Array.from(el.childNodes)
+          .filter((n) => n.nodeType === Node.TEXT_NODE)
+          .map((n) => n.textContent?.trim() ?? '')
+          .join('');
+        if (!text) continue;
+        const size = Number.parseFloat(window.getComputedStyle(el).fontSize);
+        if (size < 10.5) count++;
+      }
+      return count;
+    });
+    expect(microFontCount, `Micro-tipografia (< 10.5px) encontrada em #/${route}`).toBe(0);
+  }
+
+  const viewportWidth = page.viewportSize()?.width ?? 1440;
+  for (const tableRoute of ['stations', 'orders']) {
+    await page.goto(`/#/${tableRoute}`);
+    const firstRow = page.locator('.records-table tbody tr').first();
+    const firstCell = page.locator('.records-table tbody td:not(.empty-state-cell)').first();
+    await expect(firstCell).toBeVisible();
+
+    if (viewportWidth > 768) {
+      const metrics = await firstCell.evaluate((el) => {
+        const style = window.getComputedStyle(el);
+        const cellRect = el.getBoundingClientRect();
+        const firstChild = el.firstElementChild as HTMLElement | null;
+        const childRect = firstChild ? firstChild.getBoundingClientRect() : cellRect;
+        return {
+          paddingTop: Number.parseFloat(style.paddingTop),
+          paddingBottom: Number.parseFloat(style.paddingBottom),
+          paddingLeft: Number.parseFloat(style.paddingLeft),
+          paddingRight: Number.parseFloat(style.paddingRight),
+          leftGap: childRect.left - cellRect.left,
+          topGap: childRect.top - cellRect.top,
+        };
+      });
+
+      expect(metrics.paddingTop).toBeGreaterThanOrEqual(16);
+      expect(metrics.paddingBottom).toBeGreaterThanOrEqual(16);
+      expect(metrics.paddingLeft).toBeGreaterThanOrEqual(20);
+      expect(metrics.paddingRight).toBeGreaterThanOrEqual(20);
+      expect(metrics.leftGap).toBeGreaterThanOrEqual(18);
+      expect(metrics.topGap).toBeGreaterThanOrEqual(14);
+    } else {
+      // No mobile/compact, cada linha vira um card vertical com respiro interno e zero corte lateral
+      const cardMetrics = await firstRow.evaluate((el) => {
+        const style = window.getComputedStyle(el);
+        const rect = el.getBoundingClientRect();
+        return {
+          paddingTop: Number.parseFloat(style.paddingTop),
+          paddingLeft: Number.parseFloat(style.paddingLeft),
+          rightEdge: rect.right,
+          viewport: window.innerWidth,
+        };
+      });
+      expect(cardMetrics.paddingTop).toBeGreaterThanOrEqual(10);
+      expect(cardMetrics.paddingLeft).toBeGreaterThanOrEqual(12);
+      expect(cardMetrics.rightEdge).toBeLessThanOrEqual(cardMetrics.viewport + 1);
+    }
+  }
+
+  expect(consoleErrors).toEqual([]);
+});
+
+test('cadastro e exclusão de novo posto com endereço dinâmico, mapa interativo e serviços', async ({
+  page,
+}) => {
+  await loginPortal(page, 'admin@ishower.com');
+  await page.goto('/#/stations');
+  await expect(page.getByRole('heading', { name: 'Postos', exact: true })).toBeVisible();
+
+  await page.getByRole('button', { name: 'Novo posto' }).click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog).toBeVisible();
+
+  const uniqueCnpj = `77.${Date.now().toString().slice(-6, -3)}.${Date.now().toString().slice(-3)}/0001-90`;
+  const stationName = `Posto Rota Sul ${Date.now().toString().slice(-4)}`;
+
+  await dialog.getByLabel('Nome do Posto (Nome Fantasia)').fill(stationName);
+  await dialog.getByLabel('Razão Social').fill(`${stationName} S.A.`);
+  await dialog.getByLabel('CNPJ').fill(uniqueCnpj);
+  await dialog.getByLabel('Preço Base do Banho (R$)').fill('18.50');
+
+  const addressInput = dialog.getByLabel('Endereço completo do posto');
+  await addressInput.fill('Via Expressa de Contagem');
+  await dialog.getByRole('button', { name: 'Localizar no mapa' }).click();
+  await expect(dialog.getByText(/Endereço localizado:|Localização confirmada:/)).toBeVisible();
+
+  const mapRegion = dialog.getByRole('region', { name: 'Mapa visual de localização do posto' });
+  await expect(mapRegion).toContainText(stationName);
+  await dialog.getByRole('button', { name: 'Aumentar zoom do mapa' }).click();
+  await mapRegion.click({ position: { x: 180, y: 120 } });
+  await expect(dialog.getByText(/Pino ajustado manualmente no mapa/)).toBeVisible();
+
+  await dialog.getByRole('tab', { name: /Serviços e Adicionais/ }).click();
+  await dialog.getByLabel('Nome do Serviço / Adicional').fill('Kit Barbear');
+  await dialog.getByLabel('Descrição para o cliente').fill('Aparelho descartável e espuma');
+  await dialog.getByLabel('Valor Adicional (R$)').fill('6.50');
+  await dialog.getByRole('button', { name: 'Adicionar serviço' }).click();
+  await expect(dialog.locator('.services-subtable')).toContainText('Kit Barbear');
+
+  await dialog.getByRole('button', { name: 'Concluir cadastro do posto' }).click();
+  await expect(dialog).not.toBeVisible();
+
+  const newRow = page.locator('.records-table tbody tr', { hasText: stationName });
+  await expect(newRow).toBeVisible();
+  await expect(newRow).toContainText('Via Expressa de Contagem');
+  await expect(newRow).toContainText('18,50');
+  await expect(newRow).toContainText('Kit Barbear');
+
+  // Testa exclusão do posto recém-criado (sem histórico de reservas)
+  await newRow.getByRole('button', { name: `Excluir ${stationName}` }).click();
+  const confirmDialog = page.getByRole('dialog');
+  await expect(confirmDialog).toBeVisible();
+  await confirmDialog.getByRole('button', { name: 'Excluir posto' }).click();
+  await expect(confirmDialog).not.toBeVisible();
+  await expect(newRow).toHaveCount(0);
+});
+
+test('edição completa de posto existente persiste no banco de dados (dados, serviços CRUD e horários)', async ({
+  page,
+  request,
+}) => {
+  await loginPortal(page, 'admin@ishower.com');
+  await page.goto('/#/stations');
+  const graalRow = page.locator('.records-table tbody tr', { hasText: 'Posto Graal - BR 381' });
+  await expect(graalRow).toBeVisible();
+
+  await graalRow.getByRole('button', { name: 'Editar' }).click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog).toBeVisible();
+
+  const priceInput = dialog.getByLabel('Preço Base do Banho (R$)');
+  await priceInput.fill('16.00');
+
+  await dialog.getByRole('tab', { name: /Serviços e Adicionais/ }).click();
+  await dialog.getByLabel('Nome do Serviço / Adicional').fill('Shampoo Premium');
+  await dialog.getByLabel('Descrição para o cliente').fill('Sachê 30ml');
+  await dialog.getByLabel('Valor Adicional (R$)').fill('4.00');
+  await dialog.getByRole('button', { name: 'Adicionar serviço' }).click();
+
+  await expect(dialog.getByText('Serviço "Shampoo Premium" adicionado ao posto.')).toBeVisible();
+  const srvRow = dialog.locator('.services-subtable tbody tr', { hasText: 'Shampoo Premium' });
+  await expect(srvRow).toBeVisible();
+
+  await srvRow.getByRole('button', { name: 'Editar' }).click();
+  await dialog.getByLabel('Editar valor do serviço').fill('5.50');
+  await dialog.getByRole('button', { name: 'Salvar', exact: true }).click();
+  await expect(dialog.getByText('Serviço "Shampoo Premium" atualizado com sucesso.')).toBeVisible();
+  await expect(srvRow).toContainText('5,50');
+
+  const catalogRes = await request.get(
+    `${API_BASE}/stations/11111111-1111-4111-8111-111111111111/services`,
+  );
+  expect(catalogRes.ok()).toBeTruthy();
+  const catalogJson = (await catalogRes.json()) as {
+    services: Array<{ name: string; price_cents: number }>;
+  };
+  expect(
+    catalogJson.services.some((s) => s.name === 'Shampoo Premium' && s.price_cents === 550),
+  ).toBeTruthy();
+
+  await srvRow.getByRole('button', { name: 'Remover' }).click();
+  await expect(dialog.getByText('Serviço "Shampoo Premium" removido do posto.')).toBeVisible();
+
+  await dialog.getByRole('tab', { name: /Horários de Uso/ }).click();
+  await dialog.getByLabel('Tempo Máximo de Banho (minutos)').fill('30');
+  await dialog.getByLabel('Novo horário disponível').fill('23:30');
+  await dialog.getByRole('button', { name: 'Adicionar horário' }).click();
+  await expect(dialog.locator('.slot-editable-pill', { hasText: '23:30' })).toBeVisible();
+
+  await dialog.getByRole('button', { name: 'Salvar alterações do posto' }).click();
+  await expect(dialog).not.toBeVisible();
+
+  await page.reload();
+  const reloadedRow = page.locator('.records-table tbody tr', { hasText: 'Posto Graal - BR 381' });
+  await expect(reloadedRow).toContainText('16,00');
+  await expect(reloadedRow).toContainText('Banho: 30 min');
+
+  // Restaura valores originais
+  await reloadedRow.getByRole('button', { name: 'Editar' }).click();
+  const restoreDialog = page.getByRole('dialog');
+  await restoreDialog.getByLabel('Preço Base do Banho (R$)').fill('15.00');
+  await restoreDialog.getByRole('tab', { name: /Horários de Uso/ }).click();
+  await restoreDialog.getByLabel('Tempo Máximo de Banho (minutos)').fill('25');
+  const pill2330 = restoreDialog.getByRole('button', { name: 'Remover horário 23:30' });
+  if (await pill2330.isVisible()) {
+    await pill2330.click();
+  }
+  await restoreDialog.getByRole('button', { name: 'Salvar alterações do posto' }).click();
+  await expect(restoreDialog).not.toBeVisible();
+});
+
+test('página de Horários valida formato HH:MM e persiste horários válidos', async ({ page }) => {
+  await loginPortal(page, 'admin@ishower.com');
+  await page.goto('/#/schedules');
+  await expect(
+    page.getByRole('heading', { name: 'Horários e Serviços por Posto', exact: true }),
+  ).toBeVisible();
+
+  const graalCard = page.locator('.station-schedule-card', { hasText: 'Posto Graal - BR 381' });
+  const addInput = page.getByLabel('Adicionar horário para Posto Graal - BR 381');
+
+  // Horário inválido deve exibir alerta e não adicionar
+  await addInput.fill('99:99');
+  await addInput.press('Enter');
+  await expect(page.getByRole('alert')).toContainText('Horário inválido');
+
+  // Horário válido persiste
+  await addInput.fill('23:45');
+  await addInput.press('Enter');
+  await expect(graalCard.locator('.slot-editable-pill', { hasText: '23:45' })).toBeVisible();
+
+  await page.reload();
+  await expect(graalCard.locator('.slot-editable-pill', { hasText: '23:45' })).toBeVisible();
+
+  await graalCard
+    .getByRole('button', { name: 'Remover horário 23:45 de Posto Graal - BR 381' })
+    .click();
+  await expect(graalCard.locator('.slot-editable-pill', { hasText: '23:45' })).toHaveCount(0);
+});
+
+test('fluxo E2E completo de pedidos: criação autenticada, validação, cancelamento com estorno e leitura óptica de QR Code', async ({
+  page,
+  request,
+}) => {
+  const driverToken = await getApiToken(request, 'motorista@ishower.com');
+
+  // Garante saldo via recarga PIX simulada (também valida o endpoint POST /wallet/deposit)
+  const depositRes = await request.post(`${API_BASE}/wallet/deposit`, {
+    headers: {
+      Authorization: `Bearer ${driverToken}`,
+      'Idempotency-Key': `e2e-pix-${Date.now()}-${Math.random()}`,
+    },
+    data: { amount_cents: 5000, gateway_reference: 'E2E_PIX_RECARGA' },
+  });
+  expect(depositRes.ok()).toBeTruthy();
+
+  // 1. Cria pedido #1 para validar via código + QR Code óptico
+  const createRes = await request.post(`${API_BASE}/vouchers`, {
+    headers: { Authorization: `Bearer ${driverToken}` },
+    data: {
+      station_id: '11111111-1111-4111-8111-111111111111',
+      scheduled_time: 'Hoje às 20:30',
+      extras: ['Toalha', 'Sabonete'],
+      payment_method: 'wallet',
+    },
+  });
+  expect(createRes.ok()).toBeTruthy();
+  const createdOrder = (await createRes.json()) as {
+    id: string;
+    text_code: string;
+    total_price: number;
+    qr_code_data: string;
+    extras: string[];
+  };
+  expect(createdOrder.text_code).toMatch(/^\d{6}$/);
+  expect(createdOrder.total_price).toBe(22);
+  expect(createdOrder.qr_code_data).toBe(
+    `ISHOWER:V1:${createdOrder.id}:${createdOrder.text_code}`,
+  );
+
+  // 2. Cria pedido #2 para testar cancelamento com estorno via UI
+  const cancelRes = await request.post(`${API_BASE}/vouchers`, {
+    headers: { Authorization: `Bearer ${driverToken}` },
+    data: {
+      station_id: '11111111-1111-4111-8111-111111111111',
+      scheduled_time: 'Hoje às 21:00',
+      extras: [],
+      payment_method: 'wallet',
+    },
+  });
+  expect(cancelRes.ok()).toBeTruthy();
+  const cancelOrder = (await cancelRes.json()) as { id: string; text_code: string };
+
+  // 3. Loga como Operador do Posto Graal para provar que Operador pode validar e cancelar pedidos do seu posto!
+  await loginPortal(page, 'operador.graal@ishower.com');
+  await page.goto('/#/orders');
+
+  // Visualiza QR Code do pedido #1 e decodifica via imagem
+  const searchBox = page.getByRole('textbox', { name: 'Pesquisar pedidos' });
+  await searchBox.fill(createdOrder.text_code);
+
+  const row = page.getByRole('table').locator('tbody tr').first();
+  await expect(row).toContainText(createdOrder.text_code);
+  await expect(row).toContainText('ATIVO');
+
+  await row.getByRole('button', { name: 'Ver QR Code' }).click();
+  const qrDialog = page.getByRole('dialog');
+  await expect(qrDialog).toBeVisible();
+  const qrImg = qrDialog.locator(`img[alt="QR Code do pedido ${createdOrder.text_code}"]`);
+  await expect(qrImg).toBeVisible();
+  const qrDataUrl = await qrImg.getAttribute('src');
+  expect(qrDataUrl).toMatch(/^data:image\/png;base64,/);
+  await qrDialog.getByRole('button', { name: 'Fechar', exact: true }).click();
+
+  // Envia a imagem PNG no leitor óptico
+  await page.getByRole('button', { name: 'Ler QR Code' }).click();
+  const scannerDialog = page.getByRole('dialog');
+  await scannerDialog.getByRole('tab', { name: 'Enviar Imagem QR' }).click();
+  const base64Data = (qrDataUrl ?? '').replace(/^data:image\/png;base64,/, '');
+  await scannerDialog.locator('#qr-image-upload-input').setInputFiles({
+    name: `qrcode-${createdOrder.text_code}.png`,
+    mimeType: 'image/png',
+    buffer: Buffer.from(base64Data, 'base64'),
+  });
+  await expect(scannerDialog.getByText('QR Code Decodificado com Sucesso')).toBeVisible();
+  await scannerDialog.getByRole('button', { name: 'Confirmar e Validar QR' }).click();
+  await expect(scannerDialog).not.toBeVisible();
+
+  const statusAlert = page.getByRole('status').filter({ hasText: 'Pedido Confirmado' });
+  await expect(statusAlert).toBeVisible();
+  await expect(row).toContainText('USADO');
+
+  // Reuso bloqueado
+  const codeInput = page.getByRole('textbox', { name: 'Código do pedido para validação' });
+  await codeInput.fill(createdOrder.text_code);
+  await page.getByRole('button', { name: 'Confirmar e Validar Pedido' }).click();
+  await expect(page.getByRole('alert')).toContainText(
+    'Este pedido já foi validado e utilizado anteriormente.',
+  );
+
+  // 4. Cancela pedido #2 com confirmação
+  await searchBox.fill(cancelOrder.text_code);
+  const row2 = page.getByRole('table').locator('tbody tr').first();
+  await expect(row2).toContainText(cancelOrder.text_code);
+  await row2.getByRole('button', { name: 'Cancelar' }).click();
+  const confirmCancel = page.getByRole('dialog');
+  await expect(confirmCancel).toBeVisible();
+  await confirmCancel.getByRole('button', { name: 'Confirmar cancelamento' }).click();
+  await expect(confirmCancel).not.toBeVisible();
+  await expect(row2).toContainText('CANCELADO');
+});
+
+test('hardening de segurança na API: bloqueia chamadas anônimas, motorista em mutações e reserva em posto indisponível', async ({
+  request,
+}) => {
+  // 1. Anônimo não lista vouchers nem edita posto
+  const anonVouchers = await request.get(`${API_BASE}/vouchers`);
+  expect(anonVouchers.status()).toBe(401);
+
+  const anonPatch = await request.patch(
+    `${API_BASE}/stations/11111111-1111-4111-8111-111111111111`,
+    { data: { active: false } },
+  );
+  expect(anonPatch.status()).toBe(401);
+
+  // 2. Motorista não edita posto, não valida voucher e não pode reservar posto indisponível (Petrobras)
+  const driverToken = await getApiToken(request, 'motorista@ishower.com');
+  const driverPatch = await request.patch(
+    `${API_BASE}/stations/11111111-1111-4111-8111-111111111111`,
+    {
+      headers: { Authorization: `Bearer ${driverToken}` },
+      data: { active: false },
+    },
+  );
+  expect(driverPatch.status()).toBe(403);
+
+  const driverScan = await request.post(`${API_BASE}/scan/voucher`, {
+    headers: { Authorization: `Bearer ${driverToken}` },
+    data: { code: '749281' },
+  });
+  expect(driverScan.status()).toBe(403);
+
+  const inactiveBooking = await request.post(`${API_BASE}/vouchers`, {
+    headers: { Authorization: `Bearer ${driverToken}` },
+    data: {
+      station_id: '33333333-3333-4333-8333-333333333333',
+      scheduled_time: 'Hoje às 15:00',
+    },
+  });
+  expect(inactiveBooking.status()).toBe(409);
+
+  // 3. Operador não pode editar posto
+  const opToken = await getApiToken(request, 'operador.graal@ishower.com');
+  const opPatch = await request.patch(
+    `${API_BASE}/stations/11111111-1111-4111-8111-111111111111`,
+    {
+      headers: { Authorization: `Bearer ${opToken}` },
+      data: { price_cents: 100 },
+    },
+  );
+  expect(opPatch.status()).toBe(403);
+
+  // 4. Gerente Graal não pode editar Posto Ipiranga
+  const mgrToken = await getApiToken(request, 'gerente.graal@ishower.com');
+  const crossPatch = await request.patch(
+    `${API_BASE}/stations/22222222-2222-4222-8222-222222222222`,
+    {
+      headers: { Authorization: `Bearer ${mgrToken}` },
+      data: { active: false },
+    },
+  );
+  expect(crossPatch.status()).toBe(403);
+});
