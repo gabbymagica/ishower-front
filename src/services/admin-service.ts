@@ -312,10 +312,70 @@ export function extractVoucherCodeFromPayload(raw: string): string {
   return trimmed;
 }
 
+export interface LoadRecordsFilter {
+  q?: string;
+  status?: string;
+  active?: boolean;
+  lat?: number;
+  lng?: number;
+  radiusKm?: number;
+  limit?: number;
+  offset?: number;
+}
+
+function mapStatusToServer(raw?: string): string | undefined {
+  switch (raw?.trim().toLowerCase()) {
+    case 'ativo':
+    case 'pending':
+      return 'PENDING';
+    case 'usado':
+    case 'used':
+      return 'USED';
+    case 'cancelado':
+    case 'cancelled':
+    case 'revoked':
+      return 'CANCELLED';
+    default:
+      return undefined;
+  }
+}
+
 export async function loadRecords<K extends EntityId>(
   entity: K,
+  filter?: LoadRecordsFilter,
 ): Promise<ResourceState<EntityRecords[K]>> {
-  const endpoint = entity === 'stations' ? `${API_BASE_URL}/stations` : `${API_BASE_URL}/vouchers`;
+  const baseEndpoint =
+    entity === 'stations' ? `${API_BASE_URL}/stations` : `${API_BASE_URL}/vouchers`;
+  const params = new URLSearchParams();
+  if (filter?.q?.trim()) {
+    params.set('q', filter.q.trim());
+  }
+  if (entity === 'stations') {
+    if (filter?.active !== undefined) {
+      params.set('active', String(filter.active));
+    }
+    if (filter?.lat !== undefined && filter?.lng !== undefined) {
+      params.set('lat', String(filter.lat));
+      params.set('lng', String(filter.lng));
+      if (filter.radiusKm && filter.radiusKm > 0) {
+        params.set('radius_km', String(filter.radiusKm));
+      }
+    }
+  } else {
+    const serverStatus = mapStatusToServer(filter?.status);
+    if (serverStatus) {
+      params.set('status', serverStatus);
+    }
+  }
+  if (filter?.limit && filter.limit > 0) {
+    params.set('limit', String(filter.limit));
+  }
+  if (filter?.offset && filter.offset > 0) {
+    params.set('offset', String(filter.offset));
+  }
+
+  const qs = params.toString();
+  const endpoint = qs ? `${baseEndpoint}?${qs}` : baseEndpoint;
 
   try {
     const response = await trackedFetch(endpoint, {

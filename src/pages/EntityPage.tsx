@@ -44,10 +44,31 @@ type OrderFilter = 'todos' | OrderStatus;
 export function EntityPage({ id, session }: { id: EntityId; session?: AuthSession }) {
   const canCreateOrDeleteStation = !session || isSuperAdmin(session);
   const entity = entities[id];
-  const { state, reload } = useResource(id);
   const [search, setSearch] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<OrderFilter>('todos');
   const [currentPage, setCurrentPage] = useState(1);
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setDebouncedSearch(search.trim());
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [search]);
+
+  const { state, reload } = useResource(
+    id,
+    id === 'orders'
+      ? {
+          q: debouncedSearch || undefined,
+          status: statusFilter !== 'todos' ? statusFilter : undefined,
+          limit: 100,
+        }
+      : {
+          q: debouncedSearch || undefined,
+          limit: 100,
+        },
+  );
 
   // Validation & feedback state
   const [codeInput, setCodeInput] = useState('');
@@ -166,7 +187,30 @@ export function EntityPage({ id, session }: { id: EntityId; session?: AuthSessio
   const allOrders: readonly Order[] =
     id === 'orders' && state.status === 'success' ? (state.data as readonly Order[]) : [];
 
-  const orderCounts = {
+  const [knownCounts, setKnownCounts] = useState<{
+    todos: number;
+    ativo: number;
+    usado: number;
+    cancelado: number;
+  } | null>(null);
+
+  useEffect(() => {
+    if (id !== 'orders') {
+      setKnownCounts(null);
+      return;
+    }
+    if (statusFilter === 'todos' && !debouncedSearch && state.status === 'success') {
+      const list = state.data as readonly Order[];
+      setKnownCounts({
+        todos: list.length,
+        ativo: list.filter((o) => o.status === 'ativo').length,
+        usado: list.filter((o) => o.status === 'usado').length,
+        cancelado: list.filter((o) => o.status === 'cancelado').length,
+      });
+    }
+  }, [id, statusFilter, debouncedSearch, state]);
+
+  const orderCounts = knownCounts ?? {
     todos: allOrders.length,
     ativo: allOrders.filter((o) => o.status === 'ativo').length,
     usado: allOrders.filter((o) => o.status === 'usado').length,

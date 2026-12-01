@@ -71,6 +71,44 @@ test('serviço retorna unavailable graciosamente quando sem conexão', async () 
   }
 });
 
+test('loadRecords envia query params server-side para stations e vouchers', async () => {
+  const capturedUrls: string[] = [];
+  const previousFetch = globalThis.fetch;
+  globalThis.fetch = async (input) => {
+    capturedUrls.push(String(input));
+    return new Response(JSON.stringify([]), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  };
+
+  try {
+    await loadRecords('stations', {
+      q: 'Betim',
+      active: true,
+      lat: -19.95,
+      lng: -44.04,
+      radiusKm: 50,
+      limit: 20,
+    });
+    await loadRecords('orders', { q: '749281', status: 'ativo', limit: 50 });
+
+    assert.equal(capturedUrls.length, 2);
+    assert.match(capturedUrls[0], /\/stations\?/);
+    assert.match(capturedUrls[0], /q=Betim/);
+    assert.match(capturedUrls[0], /active=true/);
+    assert.match(capturedUrls[0], /radius_km=50/);
+    assert.match(capturedUrls[0], /limit=20/);
+
+    assert.match(capturedUrls[1], /\/vouchers\?/);
+    assert.match(capturedUrls[1], /status=PENDING/);
+    assert.match(capturedUrls[1], /q=749281/);
+    assert.match(capturedUrls[1], /limit=50/);
+  } finally {
+    globalThis.fetch = previousFetch;
+  }
+});
+
 test('navegação contempla as páginas operacionais e administrativas do painel', () => {
   assert.deepEqual(
     navigation.map((item) => item.id),

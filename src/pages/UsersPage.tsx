@@ -27,6 +27,7 @@ export function UsersPage({ session }: { session: AuthSession }) {
 
   // Filters
   const [search, setSearch] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
   const [roleFilter, setRoleFilter] = useState<RoleFilter>('ALL');
 
   // Create form
@@ -48,11 +49,22 @@ export function UsersPage({ session }: { session: AuthSession }) {
   // Toggle active confirm
   const [confirmToggleUser, setConfirmToggleUser] = useState<StaffUser | null>(null);
 
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setDebouncedSearch(search.trim());
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [search]);
+
   async function loadUsers() {
     setLoading(true);
     setError(null);
     try {
-      const data = await listStaffUsers();
+      const data = await listStaffUsers({
+        q: debouncedSearch || undefined,
+        role: roleFilter !== 'ALL' ? roleFilter : undefined,
+        limit: 100,
+      });
       setUsers(data);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Erro ao carregar usuários.');
@@ -63,7 +75,7 @@ export function UsersPage({ session }: { session: AuthSession }) {
 
   useEffect(() => {
     loadUsers();
-  }, []);
+  }, [debouncedSearch, roleFilter]);
 
   useEffect(() => {
     if (!isAdmin && session.stationId) {

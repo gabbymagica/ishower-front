@@ -658,3 +658,120 @@ test('aviso de back-end inativo e criação de contas restrita a Gerente do post
   await loginPortal(page, newMgrEmail);
   await expect(page.locator('#sidebar')).toContainText('Posto Ipiranga Rota 26');
 });
+
+test('filtros server-side por localização SQL (Haversine/raio/limit), idempotência offline e filtros web', async ({
+  page,
+  request,
+}) => {
+  // Obtém as coordenadas reais de um posto cadastrado para testar o filtro Haversine sem suposições de seed
+  const catalogRes = await request.get(`${API_BASE}/stations`);
+  expect(catalogRes.ok()).toBeTruthy();
+  const catalog = (await catalogRes.json()) as Array<{
+    id: string;
+    name: string;
+    lat: number;
+    lng: number;
+  }>;
+  const graal = catalog.find((s) => s.name.includes('Graal')) ?? catalog[0];
+  expect(graal).toBeTruthy();
+
+  // 1. Geo SQL server-side: busca ordenada por proximidade com raio natural e limit=1
+  const nearGraalRes = await request.get(
+    `${API_BASE}/stations?lat=${graal.lat}&lng=${graal.lng}&radius_km=1&limit=1`,
+  );
+  expect(nearGraalRes.ok()).toBeTruthy();
+  const nearGraal = (await nearGraalRes.json()) as Array<{
+    id: string;
+    name: string;
+    distance: number;
+  }>;
+  expect(nearGraal.length).toBe(1);
+  expect(nearGraal[0]?.id).toBe(graal.id);
+  expect(nearGraal[0]?.distance).toBeLessThanOrEqual(1);
+
+  // Sem raio máximo, ordenação server-side permanece do menor para o maior distance
+  const sortedRes = await request.get(
+    `${API_BASE}/stations?lat=${graal.lat}&lng=${graal.lng}&limit=20`,
+  );
+  expect(sortedRes.ok()).toBeTruthy();
+  const sorted = (await sortedRes.json()) as Array<{ distance: number }>;
+  expect(sorted.length).toBeGreaterThanOrEqual(2);
+  for (let i = 1; i < sorted.length; i++) {
+    expect(sorted[i].distance).toBeGreaterThanOrEqual(sorted[i - 1].distance);
+  }
+
+  // 2. Idempotência de criação offline via client_voucher_id + text_code preservado
+  const driverToken = await getApiToken(request, 'motorista@ishower.com');
+  const clientVoucherId = crypto.randomUUID();
+  const offlineCode = String(100000 + Math.floor(Math.random() * 899999));
+
+  const firstCreate = await request.post(`${API_BASE}/vouchers`, {
+    headers: { Authorization: `Bearer ${driverToken}` },
+    data: {
+      client_voucher_id: clientVoucherId,
+      text_code: offlineCode,
+      station_id: '11111111-1111-4111-8111-111111111111',
+      scheduled_time: 'Entrada Imediata',
+      extras: [],
+      payment_method: 'pix',
+    },
+  });
+  expect(firstCreate.status()).toBe(201);
+  const createdJson = (await firstCreate.json()) as { id: string; text_code: string };
+  expect(createdJson.id).toBe(clientVoucherId);
+  expect(createdJson.text_code).toBe(offlineCode);
+
+  const duplicateCreate = await request.post(`${API_BASE}/vouchers`, {
+    headers: { Authorization: `Bearer ${driverToken}` },
+    data: {
+      client_voucher_id: clientVoucherId,
+      text_code: offlineCode,
+      station_id: '11111111-1111-4111-8111-111111111111',
+      scheduled_time: 'Entrada Imediata',
+      extras: [],
+      payment_method: 'pix',
+    },
+  });
+  expect(duplicateCreate.ok()).toBeTruthy();
+  const dupJson = (await duplicateCreate.json()) as { id: string; text_code: string };
+  expect(dupJson.id).toBe(clientVoucherId);
+  expect(dupJson.text_code).toBe(offlineCode);
+
+  await request.post(`${API_BASE}/vouchers/${clientVoucherId}/cancel`, {
+    headers: { Authorization: `Bearer ${driverToken}` },
+  });
+
+  // 3. Portal web dispara queries server-side em Postos (?q=), Pedidos (?status=) e Usuários (?role=)
+  await loginPortal(page, 'admin@ishower.com');
+
+  await page.goto('/#/stations');
+  const stationSearchResPromise = page.waitForResponse(
+    (res) =>
+      res.url().includes('/api/v1/stations') &&
+      res.url().includes('q=Ipiranga') &&
+      res.status() === 200,
+  );
+  await page.getByLabel('Pesquisar postos').fill('Ipiranga');
+  await stationSearchResPromise;
+  await expect(page.locator('.records-table tbody')).toContainText('Posto Ipiranga Rota 26');
+
+  await page.goto('/#/orders');
+  const ordersStatusPromise = page.waitForResponse(
+    (res) =>
+      res.url().includes('/api/v1/vouchers') &&
+      res.url().includes('status=PENDING') &&
+      res.status() === 200,
+  );
+  await page.getByRole('button', { name: /^Ativos/ }).click();
+  await ordersStatusPromise;
+
+  await page.goto('/#/users');
+  const usersRolePromise = page.waitForResponse(
+    (res) =>
+      res.url().includes('/api/v1/users') &&
+      res.url().includes('role=PARTNER_OPERATOR') &&
+      res.status() === 200,
+  );
+  await page.getByRole('button', { name: 'Operadores' }).click();
+  await usersRolePromise;
+});

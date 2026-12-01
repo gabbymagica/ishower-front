@@ -143,8 +143,31 @@ export async function loginAdminPortal(email: string, password: string): Promise
   return session;
 }
 
-export async function listStaffUsers(): Promise<StaffUser[]> {
-  const response = await trackedFetch(`${API_BASE_URL}/users`, {
+export interface StaffUsersFilter {
+  role?: 'ALL' | UserRole;
+  q?: string;
+  limit?: number;
+  offset?: number;
+}
+
+export async function listStaffUsers(filter?: StaffUsersFilter): Promise<StaffUser[]> {
+  const params = new URLSearchParams();
+  if (filter?.role && filter.role !== 'ALL') {
+    params.set('role', filter.role);
+  }
+  if (filter?.q?.trim()) {
+    params.set('q', filter.q.trim());
+  }
+  if (filter?.limit && filter.limit > 0) {
+    params.set('limit', String(filter.limit));
+  }
+  if (filter?.offset && filter.offset > 0) {
+    params.set('offset', String(filter.offset));
+  }
+  const qs = params.toString();
+  const url = qs ? `${API_BASE_URL}/users?${qs}` : `${API_BASE_URL}/users`;
+
+  const response = await trackedFetch(url, {
     headers: {
       Accept: 'application/json',
       ...getAuthHeaders(),
