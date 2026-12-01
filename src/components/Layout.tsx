@@ -9,6 +9,7 @@ import {
   isSuperAdmin,
 } from '../services/auth-service.ts';
 import type { ThemeMode } from '../services/theme-service.ts';
+import { BackendStatusBanner } from './BackendStatusBanner.tsx';
 import { Icon } from './Icon.tsx';
 import { Badge } from './ui.tsx';
 
@@ -248,6 +249,7 @@ export function Layout({
           </div>
         </header>
         <main id="main-content" tabIndex={-1} className="main-content">
+          <BackendStatusBanner />
           {children}
         </main>
         <footer className="main-footer">

@@ -6,6 +6,7 @@ import {
   isSuperAdmin,
   logoutAdminPortal,
 } from './services/auth-service.ts';
+import { checkBackendHealth } from './services/backend-status.ts';
 import { applyTheme, initTheme, type ThemeMode } from './services/theme-service.ts';
 import { Layout } from './components/Layout.tsx';
 import { LoginPage } from './pages/LoginPage.tsx';
@@ -28,6 +29,7 @@ export default function App() {
   }
 
   useEffect(() => {
+    void checkBackendHealth();
     const onHashChange = () => setPage(pageFromHash(window.location.hash));
     window.addEventListener('hashchange', onHashChange);
     return () => window.removeEventListener('hashchange', onHashChange);

@@ -1,15 +1,26 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { loadRecords } from '../services/admin-service.ts';
 import type { EntityRecords, ResourceState } from '../services/admin-service.ts';
+import { subscribeBackendStatus } from '../services/backend-status.ts';
 import type { EntityId } from '../types/domain.ts';
 
 export function useResource<K extends EntityId>(entity: K) {
   const [state, setState] = useState<ResourceState<EntityRecords[K]>>({ status: 'loading' });
   const [tick, setTick] = useState(0);
+  const statusRef = useRef(state.status);
+  statusRef.current = state.status;
 
   const reload = useCallback(() => {
     setTick((t) => t + 1);
   }, []);
+
+  useEffect(() => {
+    return subscribeBackendStatus((backend) => {
+      if (backend.status === 'online' && statusRef.current === 'unavailable') {
+        reload();
+      }
+    });
+  }, [reload]);
 
   useEffect(() => {
     let active = true;

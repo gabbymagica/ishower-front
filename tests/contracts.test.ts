@@ -12,6 +12,7 @@ import {
   PRODUCTION_API_BASE_URL,
   resolveApiBaseUrl,
 } from '../src/services/api-config.ts';
+import { getBackendStatus, trackedFetch } from '../src/services/backend-status.ts';
 
 test('parseStation e parseOrder convertem os dados de postos, horários e serviços', () => {
   const station = parseStation({
@@ -97,5 +98,20 @@ test('resolveApiBaseUrl seleciona localhost localmente e Render em domínio publ
     } else {
       globalWithWindow.window = previousWindow;
     }
+  }
+});
+
+test('trackedFetch sinaliza waking ao demorar e retorna online ao responder', async () => {
+  const previousFetch = globalThis.fetch;
+  globalThis.fetch = async () => {
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    return new Response(JSON.stringify({ status: 'ok' }), { status: 200 });
+  };
+  try {
+    const res = await trackedFetch('https://example.test/health', {}, { slowAfterMs: 10, timeoutMs: 2000 });
+    assert.equal(res.status, 200);
+    assert.equal(getBackendStatus().status, 'online');
+  } finally {
+    globalThis.fetch = previousFetch;
   }
 });

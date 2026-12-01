@@ -213,7 +213,7 @@ export function OverviewPage({ session }: { session: AuthSession }) {
                 </>
               ) : null}
               <strong>Horário:</strong> {validatedOrder.scheduledTime ?? 'Entrada Imediata'} ·{' '}
-              <strong>Total Pago:</strong> {formatBRL(validatedOrder.totalPrice)}
+              <strong>Total Pago:</strong> {formatBRL(validatedOrder.totalPrice)} (validado em fase de testes)
             </p>
             <div className="validation-extras-box">
               <strong className="validation-extras-label">

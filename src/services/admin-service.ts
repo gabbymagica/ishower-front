@@ -1,6 +1,7 @@
 import type { EntityId, Order, OrderStatus, Station, StationServiceItem } from '../types/domain.ts';
 import { API_BASE_URL } from './api-config.ts';
 import { getAuthHeaders, getStoredSession, isStationManager } from './auth-service.ts';
+import { trackedFetch } from './backend-status.ts';
 
 export { API_BASE_URL };
 export const TIME_SLOT_REGEX = /^([01]\d|2[0-3]):[0-5]\d$/;
@@ -317,7 +318,7 @@ export async function loadRecords<K extends EntityId>(
   const endpoint = entity === 'stations' ? `${API_BASE_URL}/stations` : `${API_BASE_URL}/vouchers`;
 
   try {
-    const response = await fetch(endpoint, {
+    const response = await trackedFetch(endpoint, {
       headers: {
         Accept: 'application/json',
         ...getAuthHeaders(),
@@ -376,7 +377,7 @@ export async function validateVoucherByCode(code: string): Promise<Order> {
     throw new Error('Informe o código do pedido.');
   }
 
-  const response = await fetch(`${API_BASE_URL}/scan/voucher`, {
+  const response = await trackedFetch(`${API_BASE_URL}/scan/voucher`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
     body: JSON.stringify({ code: clean }),
@@ -404,7 +405,7 @@ export async function validateVoucherByCode(code: string): Promise<Order> {
 }
 
 export async function cancelVoucherRecord(voucherId: string): Promise<Order> {
-  const response = await fetch(`${API_BASE_URL}/vouchers/${voucherId}/cancel`, {
+  const response = await trackedFetch(`${API_BASE_URL}/vouchers/${voucherId}/cancel`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
   });
@@ -426,7 +427,7 @@ export async function toggleStationAvailability(
     throw new Error('Você só possui permissão para alterar o posto ao qual está vinculado.');
   }
 
-  const response = await fetch(`${API_BASE_URL}/stations/${stationId}`, {
+  const response = await trackedFetch(`${API_BASE_URL}/stations/${stationId}`, {
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
     body: JSON.stringify({ active }),
@@ -442,7 +443,7 @@ export async function toggleStationAvailability(
 }
 
 export async function deleteStationRecord(stationId: string): Promise<void> {
-  const response = await fetch(`${API_BASE_URL}/stations/${stationId}`, {
+  const response = await trackedFetch(`${API_BASE_URL}/stations/${stationId}`, {
     method: 'DELETE',
     headers: { ...getAuthHeaders() },
   });
@@ -474,7 +475,7 @@ export interface CreateStationInput {
 }
 
 export async function createStationRecord(input: CreateStationInput): Promise<Station> {
-  const response = await fetch(`${API_BASE_URL}/stations`, {
+  const response = await trackedFetch(`${API_BASE_URL}/stations`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
     body: JSON.stringify({
@@ -540,7 +541,7 @@ export async function updateStationRecord(
   if (input.lng !== undefined) payload.lng = input.lng;
   if (input.active !== undefined) payload.active = input.active;
 
-  const response = await fetch(`${API_BASE_URL}/stations/${stationId}`, {
+  const response = await trackedFetch(`${API_BASE_URL}/stations/${stationId}`, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
     body: JSON.stringify(payload),
@@ -558,7 +559,7 @@ export async function addStationService(
   stationId: string,
   input: { name: string; description: string; price: number; active?: boolean },
 ): Promise<StationServiceItem> {
-  const response = await fetch(`${API_BASE_URL}/stations/${stationId}/services`, {
+  const response = await trackedFetch(`${API_BASE_URL}/stations/${stationId}/services`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
     body: JSON.stringify({
@@ -588,7 +589,7 @@ export async function updateStationServiceItem(
   if (input.price !== undefined) payload.price_cents = Math.round(input.price * 100);
   if (input.active !== undefined) payload.active = input.active;
 
-  const response = await fetch(`${API_BASE_URL}/stations/${stationId}/services/${serviceId}`, {
+  const response = await trackedFetch(`${API_BASE_URL}/stations/${stationId}/services/${serviceId}`, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
     body: JSON.stringify(payload),
@@ -606,7 +607,7 @@ export async function deleteStationServiceItem(
   stationId: string,
   serviceId: string,
 ): Promise<void> {
-  const response = await fetch(`${API_BASE_URL}/stations/${stationId}/services/${serviceId}`, {
+  const response = await trackedFetch(`${API_BASE_URL}/stations/${stationId}/services/${serviceId}`, {
     method: 'DELETE',
     headers: { ...getAuthHeaders() },
   });

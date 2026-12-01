@@ -39,9 +39,10 @@ async function getApiToken(
 test('tema padrão escuro unificado com alternância para modo claro e RBAC completo (Operador, Gerente e Admin)', async ({
   page,
 }) => {
-  // 1. Verifica que o portal inicia no Modo Escuro por padrão e alterna para Claro e Escuro
+  // 1. Verifica que o portal inicia no Modo Escuro por padrão, não possui botões demo e alterna para Claro e Escuro
   await page.goto('/');
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+  await expect(page.getByText('Acesso Rápido (Demonstração)')).toHaveCount(0);
   await page.getByRole('button', { name: 'Ativar modo claro' }).click();
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
   await page.getByRole('button', { name: 'Ativar modo escuro' }).click();
@@ -521,4 +522,90 @@ test('hardening de segurança na API: bloqueia chamadas anônimas, motorista em 
     },
   );
   expect(crossPatch.status()).toBe(403);
+
+  // 5. PIX mockup não desconta da carteira e cancelamento de PIX não gera saldo indevido
+  const meBefore = await request.get(`${API_BASE}/auth/me`, {
+    headers: { Authorization: `Bearer ${driverToken}` },
+  });
+  expect(meBefore.ok()).toBeTruthy();
+  const balanceBefore = ((await meBefore.json()) as { balance_cents: number }).balance_cents;
+
+  const pixOrderRes = await request.post(`${API_BASE}/vouchers`, {
+    headers: { Authorization: `Bearer ${driverToken}` },
+    data: {
+      station_id: '11111111-1111-4111-8111-111111111111',
+      scheduled_time: 'Hoje às 22:00',
+      extras: [],
+      payment_method: 'pix',
+    },
+  });
+  expect(pixOrderRes.ok()).toBeTruthy();
+  const pixVoucher = (await pixOrderRes.json()) as { id: string };
+
+  const cancelPixRes = await request.post(`${API_BASE}/vouchers/${pixVoucher.id}/cancel`, {
+    headers: { Authorization: `Bearer ${driverToken}` },
+  });
+  expect(cancelPixRes.ok()).toBeTruthy();
+
+  const meAfter = await request.get(`${API_BASE}/auth/me`, {
+    headers: { Authorization: `Bearer ${driverToken}` },
+  });
+  expect(meAfter.ok()).toBeTruthy();
+  const balanceAfter = ((await meAfter.json()) as { balance_cents: number }).balance_cents;
+  expect(balanceAfter).toBe(balanceBefore);
+});
+
+test('aviso de back-end inativo ao despertar e criação de conta com acesso imediato no portal', async ({
+  page,
+}) => {
+  // 1. Simula cold start em /health e valida exibição e remoção automática do aviso
+  let delayDone = false;
+  await page.route('**/api/v1/health', async (route) => {
+    if (!delayDone) {
+      delayDone = true;
+      await new Promise((resolve) => setTimeout(resolve, 2800));
+    }
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({ status: 'ok' }),
+    });
+  });
+
+  await page.goto('/');
+  await expect(page.getByText(/Back-end inativo — iniciando servidor/)).toBeVisible({
+    timeout: 8000,
+  });
+  await expect(page.getByText(/Back-end inativo — iniciando servidor/)).toHaveCount(0, {
+    timeout: 8000,
+  });
+  await page.unroute('**/api/v1/health');
+
+  // 2. Cria uma conta nova de Gerente com novo posto na hora e verifica acesso imediato + relogin
+  const uniqueSuffix = `${Date.now()}-${Math.floor(Math.random() * 10000)}`;
+  const signupEmail = `gerente.novo.${uniqueSuffix}@empresa.com`;
+  const stationTitle = `Posto Novo ${uniqueSuffix}`;
+
+  await page.getByRole('tab', { name: 'Criar Conta' }).click();
+  await page.getByLabel('Nome completo').fill(`Gerente ${uniqueSuffix}`);
+  await page.getByLabel('E-mail de acesso').fill(signupEmail);
+  await page.getByLabel('Senha').fill('123456');
+  await page.getByLabel('Perfil de acesso').selectOption('PARTNER_MANAGER');
+  await page.getByRole('button', { name: 'Cadastrar novo posto' }).click();
+  await page.getByLabel('Nome do novo posto').fill(stationTitle);
+  await page.getByLabel('Endereço do posto').fill('BR-040 Km 512 - Belo Horizonte/MG');
+  await page.getByRole('button', { name: 'Criar Conta e Entrar' }).click();
+
+  await expect(page.getByRole('heading', { name: 'Visão geral', exact: true })).toBeVisible();
+  await page.goto('/#/stations');
+  const rows = page.locator('.records-table tbody tr');
+  await expect(rows).toHaveCount(1);
+  await expect(rows.first()).toContainText(stationTitle);
+
+  // Sai e entra novamente com a conta recém-criada
+  await page.getByRole('button', { name: 'Sair' }).first().click();
+  await page.getByLabel('E-mail ou Usuário').fill(signupEmail);
+  await page.getByLabel('Senha').fill('123456');
+  await page.getByRole('button', { name: 'Entrar no Portal' }).click();
+  await expect(page.getByRole('heading', { name: 'Visão geral', exact: true })).toBeVisible();
 });

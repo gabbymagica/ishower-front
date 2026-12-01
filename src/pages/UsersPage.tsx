@@ -30,7 +30,7 @@ export function UsersPage({ session }: { session: AuthSession }) {
   // Create form
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
-  const [password, setPassword] = useState('123456');
+  const [password, setPassword] = useState('');
   const [role, setRole] = useState<StaffRoleCreate>('PARTNER_MANAGER');
   const [stationId, setStationId] = useState('');
   const [submitting, setSubmitting] = useState(false);
@@ -93,7 +93,7 @@ export function UsersPage({ session }: { session: AuthSession }) {
       );
       setName('');
       setEmail('');
-      setPassword('123456');
+      setPassword('');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Erro ao cadastrar usuário.');
     } finally {
@@ -232,7 +232,7 @@ export function UsersPage({ session }: { session: AuthSession }) {
               id="new-user-email"
               type="email"
               required
-              placeholder="Ex: gerente.novo@ishower.com"
+              placeholder="Ex: gerente@empresa.com"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
             />
@@ -285,6 +285,8 @@ export function UsersPage({ session }: { session: AuthSession }) {
               id="new-user-password"
               type="password"
               required
+              minLength={6}
+              placeholder="Mínimo 6 caracteres"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
             />

@@ -337,7 +337,7 @@ export function EntityPage({ id, session }: { id: EntityId; session?: AuthSessio
               </>
             ) : null}
             <strong>Horário:</strong> {validatedOrder.scheduledTime ?? 'Entrada Imediata'} ·{' '}
-            <strong>Valor Total:</strong> {formatBRL(validatedOrder.totalPrice)}
+            <strong>Valor Total:</strong> {formatBRL(validatedOrder.totalPrice)} (validado em fase de testes)
           </p>
           <div className="validation-extras-box">
             <strong className="validation-extras-label">Adicionais incluídos no pedido:</strong>
@@ -363,7 +363,7 @@ export function EntityPage({ id, session }: { id: EntityId; session?: AuthSessio
             <p>
               {id === 'stations'
                 ? 'Clique em Editar, Serviços ou Horários em qualquer unidade para personalizar seu atendimento.'
-                : 'Acompanhe o histórico de reservas, filtre por status, valide ou cancele vouchers ativos.'}
+                : 'Acompanhe o histórico de reservas, filtre por status, valide ou cancele vouchers ativos. Pagamentos operam em fase de testes.'}
             </p>
           </div>
         </div>

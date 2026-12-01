@@ -1,48 +1,8 @@
 import type { AuthSession, StaffUser, UserRole } from '../types/domain.ts';
 import { API_BASE_URL } from './api-config.ts';
+import { trackedFetch } from './backend-status.ts';
 
 const SESSION_KEY = 'ishower_admin_session_v1';
-
-const OFFLINE_DEMO_ACCOUNTS: Array<AuthSession & { password: string }> = [
-  {
-    token: 'offline-super-admin-token',
-    userId: '00000000-0000-4000-8000-000000000001',
-    name: 'Administrador Geral',
-    email: 'admin@ishower.com',
-    password: '123456',
-    role: 'SUPER_ADMIN',
-  },
-  {
-    token: 'offline-manager-graal-token',
-    userId: '00000000-0000-4000-8000-000000000002',
-    name: 'Gerente Graal BR-381',
-    email: 'gerente.graal@ishower.com',
-    password: '123456',
-    role: 'PARTNER_MANAGER',
-    stationId: '11111111-1111-4111-8111-111111111111',
-    stationName: 'Posto Graal - BR 381',
-  },
-  {
-    token: 'offline-manager-ipiranga-token',
-    userId: '00000000-0000-4000-8000-000000000003',
-    name: 'Gerente Ipiranga Rota 26',
-    email: 'gerente.ipiranga@ishower.com',
-    password: '123456',
-    role: 'PARTNER_MANAGER',
-    stationId: '22222222-2222-4222-8222-222222222222',
-    stationName: 'Posto Ipiranga Rota 26',
-  },
-  {
-    token: 'offline-operator-graal-token',
-    userId: '00000000-0000-4000-8000-000000000004',
-    name: 'Operador Graal BR-381',
-    email: 'operador.graal@ishower.com',
-    password: '123456',
-    role: 'PARTNER_OPERATOR',
-    stationId: '11111111-1111-4111-8111-111111111111',
-    stationName: 'Posto Graal - BR 381',
-  },
-];
 
 let memorySession: AuthSession | null = null;
 
@@ -53,7 +13,10 @@ export function getStoredSession(): AuthSession | null {
     const raw = localStorage.getItem(SESSION_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as AuthSession;
-    if (!parsed || !parsed.email || !parsed.role) return null;
+    if (!parsed || !parsed.email || !parsed.role || !parsed.token || parsed.token.startsWith('offline-')) {
+      localStorage.removeItem(SESSION_KEY);
+      return null;
+    }
     memorySession = parsed;
     return parsed;
   } catch {
@@ -126,6 +89,25 @@ export function formatTopbarRoleBadge(session: AuthSession): string {
   return `Gerente · ${session.stationName || 'Posto'}`;
 }
 
+function parsePartnerAuthSession(body: Record<string, unknown>, fallbackEmail: string): AuthSession {
+  const role = String(body.role ?? 'DRIVER') as UserRole;
+  if (role === 'DRIVER') {
+    throw new Error(
+      'Contas de motorista possuem acesso apenas ao aplicativo mobile. Utilize ou cadastre uma conta de Gerente, Operador ou Administrador.',
+    );
+  }
+
+  return {
+    token: String(body.token ?? ''),
+    userId: String(body.user_id ?? ''),
+    name: String(body.name ?? fallbackEmail),
+    email: String(body.email ?? fallbackEmail),
+    role,
+    stationId: body.station_id ? String(body.station_id) : undefined,
+    stationName: body.station_name ? String(body.station_name) : undefined,
+  };
+}
+
 export async function loginAdminPortal(email: string, password: string): Promise<AuthSession> {
   const cleanEmail = email.trim().toLowerCase();
   const cleanPassword = password.trim();
@@ -134,65 +116,134 @@ export async function loginAdminPortal(email: string, password: string): Promise
     throw new Error('Informe o e-mail e a senha.');
   }
 
+  let response: Response;
   try {
-    const response = await fetch(`${API_BASE_URL}/auth/login`, {
+    response = await trackedFetch(`${API_BASE_URL}/auth/login`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ email: cleanEmail, password: cleanPassword }),
     });
-
-    const body = (await response.json().catch(() => ({}))) as Record<string, unknown>;
-
-    if (!response.ok) {
-      if (response.status === 401) {
-        throw new Error('E-mail ou senha inválidos.');
-      }
-      throw new Error(String(body.error ?? 'Falha ao autenticar usuário.'));
-    }
-
-    const role = String(body.role ?? 'DRIVER') as UserRole;
-    if (role === 'DRIVER') {
-      throw new Error(
-        'Contas de motorista possuem acesso apenas ao aplicativo mobile. Utilize uma conta de Gerente, Operador ou Administrador.',
-      );
-    }
-
-    const session: AuthSession = {
-      token: String(body.token ?? ''),
-      userId: String(body.user_id ?? ''),
-      name: String(body.name ?? cleanEmail),
-      email: String(body.email ?? cleanEmail),
-      role,
-      stationId: body.station_id ? String(body.station_id) : undefined,
-      stationName: body.station_name ? String(body.station_name) : undefined,
-    };
-    saveSession(session);
-    return session;
-  } catch (err) {
-    if (
-      err instanceof Error &&
-      (err.message.includes('inválidos') ||
-        err.message.includes('motorista') ||
-        err.message.includes('Falha ao autenticar'))
-    ) {
-      throw err;
-    }
-
-    const demo = OFFLINE_DEMO_ACCOUNTS.find(
-      (acc) => acc.email.toLowerCase() === cleanEmail && acc.password === cleanPassword,
+  } catch {
+    throw new Error(
+      'Back-end indisponível no momento. Aguarde alguns segundos enquanto o servidor inicia e tente novamente.',
     );
-    if (demo) {
-      const { password: _pwd, ...session } = demo;
-      saveSession(session);
-      return session;
-    }
-
-    throw new Error('Não foi possível conectar ao servidor de autenticação.');
   }
+
+  const body = (await response.json().catch(() => ({}))) as Record<string, unknown>;
+
+  if (!response.ok) {
+    if (response.status === 401) {
+      throw new Error('E-mail ou senha inválidos.');
+    }
+    throw new Error(String(body.error ?? 'Falha ao autenticar usuário.'));
+  }
+
+  const session = parsePartnerAuthSession(body, cleanEmail);
+  saveSession(session);
+  return session;
+}
+
+export interface PartnerSignupInput {
+  name: string;
+  email: string;
+  password: string;
+  role: 'SUPER_ADMIN' | 'PARTNER_MANAGER' | 'PARTNER_OPERATOR';
+  stationId?: string;
+  createStation?: boolean;
+  newStation?: {
+    tradeName: string;
+    address: string;
+    cnpj?: string;
+    corporateName?: string;
+    price?: number;
+    operatingHours?: string;
+  };
+}
+
+export async function registerPartnerPortal(input: PartnerSignupInput): Promise<AuthSession> {
+  const cleanName = input.name.trim();
+  const cleanEmail = input.email.trim().toLowerCase();
+  const cleanPassword = input.password.trim();
+
+  if (!cleanName || !cleanEmail || !cleanPassword) {
+    throw new Error('Preencha nome completo, e-mail e senha.');
+  }
+  if (cleanPassword.length < 6) {
+    throw new Error('A senha deve ter pelo menos 6 caracteres.');
+  }
+  if ((input.role === 'PARTNER_MANAGER' || input.role === 'PARTNER_OPERATOR') && !input.createStation && !input.stationId) {
+    throw new Error('Selecione um posto credenciado para vincular à conta.');
+  }
+  if (input.createStation && (!input.newStation?.tradeName.trim() || !input.newStation?.address.trim())) {
+    throw new Error('Informe o nome e o endereço do novo posto.');
+  }
+
+  const payload: Record<string, unknown> = {
+    name: cleanName,
+    email: cleanEmail,
+    password: cleanPassword,
+    role: input.role,
+    station_id: input.createStation ? undefined : input.stationId,
+    create_station: Boolean(input.createStation && input.role === 'PARTNER_MANAGER'),
+    new_station:
+      input.createStation && input.role === 'PARTNER_MANAGER' && input.newStation
+        ? {
+            trade_name: input.newStation.tradeName.trim(),
+            corporate_name: input.newStation.corporateName?.trim() || input.newStation.tradeName.trim(),
+            cnpj: input.newStation.cnpj?.trim() || undefined,
+            address: input.newStation.address.trim(),
+            price_cents: Math.round((input.newStation.price ?? 15) * 100),
+            operating_hours: input.newStation.operatingHours?.trim() || '24 Horas',
+          }
+        : undefined,
+  };
+
+  let response: Response;
+  try {
+    response = await trackedFetch(`${API_BASE_URL}/auth/partner/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+  } catch {
+    throw new Error(
+      'Back-end indisponível no momento. Aguarde o servidor iniciar para concluir o cadastro.',
+    );
+  }
+
+  const body = (await response.json().catch(() => ({}))) as Record<string, unknown>;
+  if (!response.ok) {
+    if (response.status === 409) {
+      throw new Error('Este e-mail ou CNPJ já está cadastrado.');
+    }
+    throw new Error(String(body.error ?? 'Não foi possível criar a conta no momento.'));
+  }
+
+  const session = parsePartnerAuthSession(body, cleanEmail);
+  saveSession(session);
+  return session;
+}
+
+export async function fetchPublicStationsForSignup(): Promise<
+  Array<{ id: string; name: string; address: string }>
+> {
+  const response = await trackedFetch(`${API_BASE_URL}/stations`, {
+    headers: { Accept: 'application/json' },
+  });
+  if (!response.ok) {
+    throw new Error('Não foi possível carregar os postos credenciados.');
+  }
+  const data = (await response.json()) as Array<Record<string, unknown>>;
+  if (!Array.isArray(data)) return [];
+  return data.map((st) => ({
+    id: String(st.id ?? ''),
+    name: String(st.trade_name ?? st.name ?? 'Posto credenciado'),
+    address: String(st.address ?? ''),
+  }));
 }
 
 export async function listStaffUsers(): Promise<StaffUser[]> {
-  const response = await fetch(`${API_BASE_URL}/users`, {
+  const response = await trackedFetch(`${API_BASE_URL}/users`, {
     headers: {
       Accept: 'application/json',
       ...getAuthHeaders(),
@@ -223,7 +274,7 @@ export async function createStaffUser(input: {
   stationId?: string;
 }): Promise<StaffUser> {
   const needsStation = input.role === 'PARTNER_MANAGER' || input.role === 'PARTNER_OPERATOR';
-  const response = await fetch(`${API_BASE_URL}/users`, {
+  const response = await trackedFetch(`${API_BASE_URL}/users`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -273,7 +324,7 @@ export async function updateStaffUser(
     payload.password = input.password.trim();
   }
 
-  const response = await fetch(`${API_BASE_URL}/users/${userId}`, {
+  const response = await trackedFetch(`${API_BASE_URL}/users/${userId}`, {
     method: 'PUT',
     headers: {
       'Content-Type': 'application/json',
