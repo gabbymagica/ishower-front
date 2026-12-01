@@ -39,10 +39,11 @@ async function getApiToken(
 test('tema padrão escuro unificado com alternância para modo claro e RBAC completo (Operador, Gerente e Admin)', async ({
   page,
 }) => {
-  // 1. Verifica que o portal inicia no Modo Escuro por padrão, não possui botões demo e alterna para Claro e Escuro
+  // 1. Verifica que o portal inicia no Modo Escuro por padrão, não possui botões demo nem cadastro público e alterna entre Escuro/Claro
   await page.goto('/');
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
   await expect(page.getByText('Acesso Rápido (Demonstração)')).toHaveCount(0);
+  await expect(page.getByRole('tab', { name: 'Criar Conta' })).toHaveCount(0);
   await page.getByRole('button', { name: 'Ativar modo claro' }).click();
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
   await page.getByRole('button', { name: 'Ativar modo escuro' }).click();
@@ -62,10 +63,10 @@ test('tema padrão escuro unificado com alternância para modo claro e RBAC comp
 
   await page.getByRole('button', { name: 'Sair' }).first().click();
 
-  // 3. Login como Gerente do Posto Graal (PARTNER_MANAGER): vê apenas Posto Graal
+  // 3. Login como Gerente do Posto Graal (PARTNER_MANAGER): vê apenas Posto Graal e acessa gestão da equipe do posto
   await loginPortal(page, 'gerente.graal@ishower.com');
   await expect(page.locator('#sidebar')).toContainText('Posto Graal - BR 381');
-  await expect(page.locator('#sidebar a[href="#/users"]')).toHaveCount(0);
+  await expect(page.locator('#sidebar a[href="#/users"]')).toHaveCount(1);
 
   await page.goto('/#/stations');
   await expect(page.getByRole('button', { name: 'Novo posto' })).toHaveCount(0);
@@ -512,7 +513,17 @@ test('hardening de segurança na API: bloqueia chamadas anônimas, motorista em 
   );
   expect(opPatch.status()).toBe(403);
 
-  // 4. Gerente Graal não pode editar Posto Ipiranga
+  // 4. Gerente Graal não pode editar Posto Ipiranga nem criar usuários admin ou de outro posto; não há registro público de parceiros
+  const publicPartnerSignupRes = await request.post(`${API_BASE}/auth/partner/register`, {
+    data: { name: 'Intruso', email: 'intruso@teste.com', password: '123456', role: 'SUPER_ADMIN' },
+  });
+  expect([404, 405]).toContain(publicPartnerSignupRes.status());
+
+  const opUsersRes = await request.get(`${API_BASE}/users`, {
+    headers: { Authorization: `Bearer ${opToken}` },
+  });
+  expect(opUsersRes.status()).toBe(403);
+
   const mgrToken = await getApiToken(request, 'gerente.graal@ishower.com');
   const crossPatch = await request.patch(
     `${API_BASE}/stations/22222222-2222-4222-8222-222222222222`,
@@ -522,6 +533,29 @@ test('hardening de segurança na API: bloqueia chamadas anônimas, motorista em 
     },
   );
   expect(crossPatch.status()).toBe(403);
+
+  const mgrCreateAdmin = await request.post(`${API_BASE}/users`, {
+    headers: { Authorization: `Bearer ${mgrToken}` },
+    data: {
+      name: 'Tentativa Admin',
+      email: `adm.tentativa.${Date.now()}@teste.com`,
+      password: '123456',
+      role: 'SUPER_ADMIN',
+    },
+  });
+  expect(mgrCreateAdmin.status()).toBe(403);
+
+  const mgrCreateOtherStation = await request.post(`${API_BASE}/users`, {
+    headers: { Authorization: `Bearer ${mgrToken}` },
+    data: {
+      name: 'Tentativa Outro Posto',
+      email: `op.outro.${Date.now()}@teste.com`,
+      password: '123456',
+      role: 'PARTNER_OPERATOR',
+      station_id: '22222222-2222-4222-8222-222222222222',
+    },
+  });
+  expect(mgrCreateOtherStation.status()).toBe(403);
 
   // 5. PIX mockup não desconta da carteira e cancelamento de PIX não gera saldo indevido
   const meBefore = await request.get(`${API_BASE}/auth/me`, {
@@ -555,10 +589,10 @@ test('hardening de segurança na API: bloqueia chamadas anônimas, motorista em 
   expect(balanceAfter).toBe(balanceBefore);
 });
 
-test('aviso de back-end inativo ao despertar e criação de conta com acesso imediato no portal', async ({
+test('aviso de back-end inativo e criação de contas restrita a Gerente do posto e Administrador Geral', async ({
   page,
 }) => {
-  // 1. Simula cold start em /health e valida exibição e remoção automática do aviso
+  // 1. Simula cold start em /health e valida exibição e remoção automática do aviso sem aba de registro público
   let delayDone = false;
   await page.route('**/api/v1/health', async (route) => {
     if (!delayDone) {
@@ -573,6 +607,7 @@ test('aviso de back-end inativo ao despertar e criação de conta com acesso ime
   });
 
   await page.goto('/');
+  await expect(page.getByRole('tab', { name: 'Criar Conta' })).toHaveCount(0);
   await expect(page.getByText(/Back-end inativo — iniciando servidor/)).toBeVisible({
     timeout: 8000,
   });
@@ -581,31 +616,45 @@ test('aviso de back-end inativo ao despertar e criação de conta com acesso ime
   });
   await page.unroute('**/api/v1/health');
 
-  // 2. Cria uma conta nova de Gerente com novo posto na hora e verifica acesso imediato + relogin
-  const uniqueSuffix = `${Date.now()}-${Math.floor(Math.random() * 10000)}`;
-  const signupEmail = `gerente.novo.${uniqueSuffix}@empresa.com`;
-  const stationTitle = `Posto Novo ${uniqueSuffix}`;
+  // 2. Gerente do Posto Graal cria operador apenas para o seu posto e o operador entra no portal com escopo restrito
+  const suffix = `${Date.now()}-${Math.floor(Math.random() * 10000)}`;
+  const newOpEmail = `op.graal.${suffix}@empresa.com`;
 
-  await page.getByRole('tab', { name: 'Criar Conta' }).click();
-  await page.getByLabel('Nome completo').fill(`Gerente ${uniqueSuffix}`);
-  await page.getByLabel('E-mail de acesso').fill(signupEmail);
-  await page.getByLabel('Senha').fill('123456');
-  await page.getByLabel('Perfil de acesso').selectOption('PARTNER_MANAGER');
-  await page.getByRole('button', { name: 'Cadastrar novo posto' }).click();
-  await page.getByLabel('Nome do novo posto').fill(stationTitle);
-  await page.getByLabel('Endereço do posto').fill('BR-040 Km 512 - Belo Horizonte/MG');
-  await page.getByRole('button', { name: 'Criar Conta e Entrar' }).click();
+  await loginPortal(page, 'gerente.graal@ishower.com');
+  await page.goto('/#/users');
+  await expect(page.getByRole('heading', { name: 'Equipe do Posto', exact: true })).toBeVisible();
+  await expect(page.locator('#new-user-role option[value="SUPER_ADMIN"]')).toHaveCount(0);
+  await expect(page.locator('#new-user-station-locked')).toHaveValue('Posto Graal - BR 381');
 
-  await expect(page.getByRole('heading', { name: 'Visão geral', exact: true })).toBeVisible();
-  await page.goto('/#/stations');
-  const rows = page.locator('.records-table tbody tr');
-  await expect(rows).toHaveCount(1);
-  await expect(rows.first()).toContainText(stationTitle);
+  await page.getByLabel('Nome completo').fill(`Operador ${suffix}`);
+  await page.getByLabel('E-mail de acesso').fill(newOpEmail);
+  await page.getByLabel('Cargo / Nível de Permissão').selectOption('PARTNER_OPERATOR');
+  await page.getByLabel('Senha inicial').fill('123456');
+  await page.getByRole('button', { name: 'Cadastrar Usuário' }).click();
+  await expect(page.getByRole('status')).toContainText('cadastrado com sucesso');
 
-  // Sai e entra novamente com a conta recém-criada
   await page.getByRole('button', { name: 'Sair' }).first().click();
-  await page.getByLabel('E-mail ou Usuário').fill(signupEmail);
-  await page.getByLabel('Senha').fill('123456');
-  await page.getByRole('button', { name: 'Entrar no Portal' }).click();
-  await expect(page.getByRole('heading', { name: 'Visão geral', exact: true })).toBeVisible();
+
+  await loginPortal(page, newOpEmail);
+  await expect(page.locator('#sidebar')).toContainText('Posto Graal - BR 381');
+  await expect(page.locator('#sidebar a[href="#/users"]')).toHaveCount(0);
+  await page.getByRole('button', { name: 'Sair' }).first().click();
+
+  // 3. Administrador Geral cria conta para qualquer posto (ex: Posto Ipiranga)
+  const newMgrEmail = `mgr.ipiranga.${suffix}@empresa.com`;
+  await loginPortal(page, 'admin@ishower.com');
+  await page.goto('/#/users');
+  await expect(page.locator('#new-user-role option[value="SUPER_ADMIN"]')).toHaveCount(1);
+
+  await page.getByLabel('Nome completo').fill(`Gerente Ipiranga ${suffix}`);
+  await page.getByLabel('E-mail de acesso').fill(newMgrEmail);
+  await page.getByLabel('Cargo / Nível de Permissão').selectOption('PARTNER_MANAGER');
+  await page.getByLabel('Posto Vinculado').selectOption('22222222-2222-4222-8222-222222222222');
+  await page.getByLabel('Senha inicial').fill('123456');
+  await page.getByRole('button', { name: 'Cadastrar Usuário' }).click();
+  await expect(page.getByRole('status')).toContainText('cadastrado com sucesso');
+
+  await page.getByRole('button', { name: 'Sair' }).first().click();
+  await loginPortal(page, newMgrEmail);
+  await expect(page.locator('#sidebar')).toContainText('Posto Ipiranga Rota 26');
 });

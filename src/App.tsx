@@ -2,8 +2,8 @@ import { useEffect, useState } from 'react';
 import { canAccessPage, navigation, pageFromHash } from './domain/catalog.ts';
 import type { AuthSession } from './types/domain.ts';
 import {
+  canManageStations,
   getStoredSession,
-  isSuperAdmin,
   logoutAdminPortal,
 } from './services/auth-service.ts';
 import { checkBackendHealth } from './services/backend-status.ts';
@@ -89,7 +89,7 @@ export default function App() {
           id={effectivePage}
           session={session}
         />
-      ) : effectivePage === 'users' && isSuperAdmin(session) ? (
+      ) : effectivePage === 'users' && canManageStations(session) ? (
         <UsersPage key={`users-${session.userId}`} session={session} />
       ) : (
         <SchedulesPage key={`schedules-${session.userId}`} />

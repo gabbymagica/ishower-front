@@ -4,6 +4,7 @@ import { useResource } from '../hooks/useResource.ts';
 import {
   createStaffUser,
   formatRoleLabel,
+  isSuperAdmin,
   listStaffUsers,
   updateStaffUser,
 } from '../services/auth-service.ts';
@@ -14,6 +15,7 @@ type StaffRoleCreate = 'SUPER_ADMIN' | 'PARTNER_MANAGER' | 'PARTNER_OPERATOR';
 type RoleFilter = 'ALL' | UserRole;
 
 export function UsersPage({ session }: { session: AuthSession }) {
+  const isAdmin = isSuperAdmin(session);
   const { state: stationsState } = useResource('stations');
   const stations: readonly Station[] =
     stationsState.status === 'success' ? stationsState.data : [];
@@ -31,8 +33,8 @@ export function UsersPage({ session }: { session: AuthSession }) {
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
-  const [role, setRole] = useState<StaffRoleCreate>('PARTNER_MANAGER');
-  const [stationId, setStationId] = useState('');
+  const [role, setRole] = useState<StaffRoleCreate>('PARTNER_OPERATOR');
+  const [stationId, setStationId] = useState(session.stationId ?? '');
   const [submitting, setSubmitting] = useState(false);
 
   // Edit modal
@@ -64,11 +66,15 @@ export function UsersPage({ session }: { session: AuthSession }) {
   }, []);
 
   useEffect(() => {
+    if (!isAdmin && session.stationId) {
+      setStationId(session.stationId);
+      return;
+    }
     const firstId = stations[0]?.id;
     if (!stationId && firstId) {
       setStationId(firstId);
     }
-  }, [stations, stationId]);
+  }, [isAdmin, session.stationId, stations, stationId]);
 
   const needsStationForCreate = role === 'PARTNER_MANAGER' || role === 'PARTNER_OPERATOR';
   const needsStationForEdit = editRole === 'PARTNER_MANAGER' || editRole === 'PARTNER_OPERATOR';
@@ -80,12 +86,13 @@ export function UsersPage({ session }: { session: AuthSession }) {
     setSuccess(null);
     setSubmitting(true);
     try {
+      const targetStationId = isAdmin ? stationId : session.stationId;
       const created = await createStaffUser({
         name,
         email,
         password,
-        role,
-        stationId: needsStationForCreate ? stationId : undefined,
+        role: isAdmin ? role : role === 'SUPER_ADMIN' ? 'PARTNER_OPERATOR' : role,
+        stationId: needsStationForCreate ? targetStationId : undefined,
       });
       setUsers((prev) => [...prev, created]);
       setSuccess(
@@ -105,7 +112,9 @@ export function UsersPage({ session }: { session: AuthSession }) {
     setEditingUser(user);
     setEditName(user.name);
     setEditRole(user.role);
-    setEditStationId(user.stationId || stations[0]?.id || '');
+    setEditStationId(
+      isAdmin ? user.stationId || stations[0]?.id || '' : session.stationId || user.stationId || '',
+    );
     setEditPassword('');
   }
 
@@ -116,10 +125,11 @@ export function UsersPage({ session }: { session: AuthSession }) {
     setSuccess(null);
     setSavingEdit(true);
     try {
+      const targetStationId = isAdmin ? editStationId : session.stationId || editStationId;
       const updated = await updateStaffUser(editingUser.id, {
         name: editName.trim(),
         role: editRole,
-        stationId: needsStationForEdit ? editStationId : undefined,
+        stationId: needsStationForEdit ? targetStationId : undefined,
         password: editPassword.trim() || undefined,
       });
       setUsers((prev) => prev.map((u) => (u.id === updated.id ? updated : u)));
@@ -176,8 +186,12 @@ export function UsersPage({ session }: { session: AuthSession }) {
     <>
       <PageHeading
         eyebrow="CONTROLE DE ACESSO"
-        title="Usuários, Gerentes e Operadores"
-        description="Cadastre gerentes, operadores de caixa vinculados a uma unidade específica ou administradores gerais com acesso total à rede."
+        title={isAdmin ? 'Usuários, Gerentes e Operadores' : 'Equipe do Posto'}
+        description={
+          isAdmin
+            ? 'Cadastre gerentes, operadores vinculados a qualquer unidade ou administradores gerais com acesso total à rede.'
+            : `Cadastre e gerencie operadores ou novos gerentes vinculados a ${session.stationName || 'seu posto credenciado'}.`
+        }
         action={
           <button type="button" className="button button-secondary" onClick={loadUsers}>
             Atualizar lista
@@ -190,7 +204,9 @@ export function UsersPage({ session }: { session: AuthSession }) {
           <div>
             <h2>Cadastrar Novo Membro da Equipe</h2>
             <p>
-              Gerentes editam e administram apenas seu posto; operadores validam QR Codes na recepção; administradores gerem toda a rede.
+              {isAdmin
+                ? 'Gerentes editam e administram seu posto; operadores validam QR Codes na recepção; administradores gerem toda a rede.'
+                : `Novas contas serão vinculadas automaticamente a ${session.stationName || 'seu posto'}.`}
             </p>
           </div>
           <Badge tone="blue">Permissões por Cargo</Badge>
@@ -245,28 +261,42 @@ export function UsersPage({ session }: { session: AuthSession }) {
               value={role}
               onChange={(e) => setRole(e.target.value as StaffRoleCreate)}
             >
-              <option value="PARTNER_MANAGER">Gerente de Posto (Gestão da Unidade)</option>
               <option value="PARTNER_OPERATOR">Operador de Posto (Recepção e QR Code)</option>
-              <option value="SUPER_ADMIN">Administrador Geral (Acesso Total)</option>
+              <option value="PARTNER_MANAGER">Gerente de Posto (Gestão da Unidade)</option>
+              {isAdmin && (
+                <option value="SUPER_ADMIN">Administrador Geral (Acesso Total)</option>
+              )}
             </select>
           </div>
 
           {needsStationForCreate ? (
-            <div className="form-field">
-              <label htmlFor="new-user-station">Posto Vinculado</label>
-              <select
-                id="new-user-station"
-                value={stationId}
-                onChange={(e) => setStationId(e.target.value)}
-                required
-              >
-                {stations.map((st) => (
-                  <option key={st.id} value={st.id}>
-                    {st.name}
-                  </option>
-                ))}
-              </select>
-            </div>
+            isAdmin ? (
+              <div className="form-field">
+                <label htmlFor="new-user-station">Posto Vinculado</label>
+                <select
+                  id="new-user-station"
+                  value={stationId}
+                  onChange={(e) => setStationId(e.target.value)}
+                  required
+                >
+                  {stations.map((st) => (
+                    <option key={st.id} value={st.id}>
+                      {st.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            ) : (
+              <div className="form-field">
+                <label htmlFor="new-user-station-locked">Posto Vinculado</label>
+                <input
+                  id="new-user-station-locked"
+                  type="text"
+                  disabled
+                  value={session.stationName || 'Posto vinculado'}
+                />
+              </div>
+            )
           ) : (
             <div className="form-field">
               <label htmlFor="new-user-scope">Escopo de Acesso</label>
@@ -305,7 +335,11 @@ export function UsersPage({ session }: { session: AuthSession }) {
         <div className="panel-heading">
           <div>
             <h2>Usuários Registrados</h2>
-            <p>Contas de administração, gerência, operadores de recepção e motoristas cadastrados.</p>
+            <p>
+              {isAdmin
+                ? 'Contas de administração, gerência, operadores de recepção e motoristas cadastrados.'
+                : `Gerentes e operadores vinculados a ${session.stationName || 'seu posto credenciado'}.`}
+            </p>
           </div>
         </div>
 
@@ -321,14 +355,19 @@ export function UsersPage({ session }: { session: AuthSession }) {
               />
             </div>
             <div className="filter-tabs" role="group" aria-label="Filtrar usuários por cargo">
-              {(
-                [
-                  { key: 'ALL', label: 'Todos' },
-                  { key: 'SUPER_ADMIN', label: 'Admins' },
-                  { key: 'PARTNER_MANAGER', label: 'Gerentes' },
-                  { key: 'PARTNER_OPERATOR', label: 'Operadores' },
-                  { key: 'DRIVER', label: 'Motoristas' },
-                ] as const
+              {(isAdmin
+                ? ([
+                    { key: 'ALL', label: 'Todos' },
+                    { key: 'SUPER_ADMIN', label: 'Admins' },
+                    { key: 'PARTNER_MANAGER', label: 'Gerentes' },
+                    { key: 'PARTNER_OPERATOR', label: 'Operadores' },
+                    { key: 'DRIVER', label: 'Motoristas' },
+                  ] as const)
+                : ([
+                    { key: 'ALL', label: 'Todos' },
+                    { key: 'PARTNER_MANAGER', label: 'Gerentes' },
+                    { key: 'PARTNER_OPERATOR', label: 'Operadores' },
+                  ] as const)
               ).map((item) => (
                 <button
                   key={item.key}
@@ -484,29 +523,41 @@ export function UsersPage({ session }: { session: AuthSession }) {
                       disabled={editingUser.id === session.userId}
                       onChange={(e) => setEditRole(e.target.value as UserRole)}
                     >
-                      <option value="SUPER_ADMIN">Administrador Geral</option>
+                      {isAdmin && <option value="SUPER_ADMIN">Administrador Geral</option>}
                       <option value="PARTNER_MANAGER">Gerente de Posto</option>
                       <option value="PARTNER_OPERATOR">Operador de Posto</option>
-                      <option value="DRIVER">Motorista (Cliente)</option>
+                      {isAdmin && <option value="DRIVER">Motorista (Cliente)</option>}
                     </select>
                   </div>
 
                   {needsStationForEdit ? (
-                    <div className="form-field">
-                      <label htmlFor="edit-user-station">Posto Vinculado</label>
-                      <select
-                        id="edit-user-station"
-                        value={editStationId}
-                        onChange={(e) => setEditStationId(e.target.value)}
-                        required
-                      >
-                        {stations.map((st) => (
-                          <option key={st.id} value={st.id}>
-                            {st.name}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
+                    isAdmin ? (
+                      <div className="form-field">
+                        <label htmlFor="edit-user-station">Posto Vinculado</label>
+                        <select
+                          id="edit-user-station"
+                          value={editStationId}
+                          onChange={(e) => setEditStationId(e.target.value)}
+                          required
+                        >
+                          {stations.map((st) => (
+                            <option key={st.id} value={st.id}>
+                              {st.name}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    ) : (
+                      <div className="form-field">
+                        <label htmlFor="edit-user-station-locked">Posto Vinculado</label>
+                        <input
+                          id="edit-user-station-locked"
+                          type="text"
+                          disabled
+                          value={session.stationName || 'Posto vinculado'}
+                        />
+                      </div>
+                    )
                   ) : (
                     <div className="form-field">
                       <label htmlFor="edit-user-password">Nova senha (opcional)</label>

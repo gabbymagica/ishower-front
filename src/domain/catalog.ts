@@ -46,8 +46,7 @@ export const navigation: readonly NavItem[] = [
   {
     id: 'users',
     label: 'Usuários',
-    adminOnly: true,
-    allowedRoles: ['SUPER_ADMIN'],
+    allowedRoles: ['SUPER_ADMIN', 'PARTNER_MANAGER'],
   },
 ];
 
